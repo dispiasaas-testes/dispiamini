@@ -1,0 +1,468 @@
+// ============================================
+// DispIA Mini - Schema Prisma
+// Multi-tenant SaaS para Disparo WhatsApp
+// ============================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum UserRole {
+  SUPER_ADMIN
+  LICENSE_OWNER
+  USER_OPERATOR
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  PENDING
+  SUSPENDED
+}
+
+enum LicenseStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING
+  EXPIRED
+}
+
+enum CompanyType {
+  INDIVIDUAL
+  CORPORATE
+}
+
+enum CampaignStatus {
+  PENDING
+  PROCESSING
+  PAUSED
+  CANCELED
+  COMPLETED
+  FAILED
+}
+
+enum MessageStatus {
+  PENDING
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum ContactType {
+  INDIVIDUAL
+  CORPORATE
+}
+
+enum LogStatus {
+  SUCCESS
+  FAILURE
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
+}
+
+// ============================================
+// TABELAS PRINCIPAIS
+// ============================================
+
+model License {
+  id          String        @id @default(uuid())
+  licenseKey  String        @unique @map("license_key")
+  status      LicenseStatus @default(PENDING)
+  
+  // Dados da Empresa (PJ)
+  cnpj          String    @unique
+  razaoSocial   String    @map("razao_social")
+  nomeFantasia  String?   @map("nome_fantasia")
+  cnae          String?
+  naturezaJuridica String? @map("natureza_juridica")
+  situacaoCadastral String @map("situacao_cadastral")
+  dataAbertura  DateTime? @map("data_abertura")
+  
+  // Endereço
+  cep          String
+  logradouro   String
+  numero       String
+  complemento  String?
+  bairro       String
+  cidade       String
+  uf           String
+  
+  // QSA (Quadro de Sócios) - JSON
+  qsa          Json?
+  
+  // Configurações da Licença
+  maxUsers              Int      @default(5) @map("max_users")
+  maxWhatsappSessions   Int      @default(1) @map("max_whatsapp_sessions")
+  maxCampaignsPerMonth  Int      @default(10) @map("max_campaigns_per_month")
+  maxContactsPerCampaign Int    @default(10000) @map("max_contacts_per_campaign")
+  
+  // Créditos e Limites
+  messageCredits      Int      @default(0) @map("message_credits")
+  messagesSentThisMonth Int    @default(0) @map("messages_sent_this_month")
+  
+  // Ciclo de Faturamento
+  billingCycleStart   DateTime? @map("billing_cycle_start")
+  billingCycleEnd     DateTime? @map("billing_cycle_end")
+  
+  // Timestamps
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  suspendedAt DateTime? @map("suspended_at")
+  
+  // Relacionamentos
+  users      User[]
+  campaigns  Campaign[]
+  whatsappSessions WhatsappSession[]
+  contacts   Contact[]
+  auditLogs  AuditLog[]
+  notifications Notification[]
+  
+  @@map("licenses")
+}
+
+model User {
+  id        String     @id @default(uuid())
+  licenseId String     @map("license_id")
+  license   License    @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  
+  // Dados Pessoais
+  email           String     @unique
+  name            String
+  cpf             String
+  dataNascimento  DateTime?  @map("data_nascimento")
+  telefone        String?
+  cargo           String?
+  
+  // Google OAuth
+  googleId        String?    @unique @map("google_id")
+  googleAvatar    String?    @map("google_avatar")
+  
+  // Permissões
+  role            UserRole   @default(USER_OPERATOR)
+  status          UserStatus @default(PENDING)
+  
+  // Timestamps
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+  lastLoginAt     DateTime?  @map("last_login_at")
+  
+  // Relacionamentos
+  campaignsCreated Campaign[]    @relation("CreatedBy")
+  auditLogs        AuditLog[]
+  notifications    Notification[]
+  
+  @@index([licenseId])
+  @@index([email])
+  @@map("users")
+}
+
+model WhatsappSession {
+  id          String    @id @default(uuid())
+  licenseId   String    @map("license_id")
+  license     License   @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  
+  // Identificação
+  name        String
+  phoneNumber String?   @unique @map("phone_number")
+  sessionId   String    @unique @map("session_id")
+  
+  // Estado
+  status      WhatsappSessionStatus @default(QR_PENDING)
+  qrCode      String?    @map("qr_code")
+  
+  // Autenticação (criptografado)
+  authData    Json?      @map("auth_data")
+  
+  // Timestamps
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+  connectedAt DateTime?  @map("connected_at")
+  disconnectedAt DateTime? @map("disconnected_at")
+  
+  // Relacionamentos
+  campaigns   Campaign[]
+  messages    Message[]
+  
+  @@index([licenseId])
+  @@index([status])
+  @@map("whatsapp_sessions")
+}
+
+enum WhatsappSessionStatus {
+  QR_PENDING
+  CONNECTING
+  CONNECTED
+  DISCONNECTED
+  FAILED
+}
+
+model Campaign {
+  id          String         @id @default(uuid())
+  licenseId   String         @map("license_id")
+  license     License        @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  
+  // Dados da Campanha
+  name        String
+  description String?
+  status      CampaignStatus @default(PENDING)
+  
+  // Mensagem
+  messageTemplate String    @map("message_template")
+  variables       Json?      // { "nome": "{{name}}", "empresa": "{{company}}" }
+  
+  // Configurações de Envio
+  delayMin    Int          @default(10) @map("delay_min")
+  delayMax    Int          @default(60) @map("delay_max")
+  
+  // Horário de Funcionamento
+  scheduleStart Time?      @map("schedule_start")
+  scheduleEnd   Time?      @map("schedule_end")
+  allowedDays   Int[]      @map("allowed_days") // 0=Dom, 1=Seg, ..., 6=Sab
+  
+  // Filtro Geográfico
+  targetStates  String[]   @map("target_states") // ["SP", "RJ", "MG"]
+  
+  // Sessão WhatsApp
+  whatsappSessionId String? @map("whatsapp_session_id")
+  whatsappSession   WhatsappSession? @relation(fields: [whatsappSessionId], references: [id])
+  
+  // Criador
+  createdById String      @map("created_by_id")
+  createdBy   User        @relation("CreatedBy", fields: [createdById], references: [id])
+  
+  // Estatísticas
+  totalContacts   Int      @default(0) @map("total_contacts")
+  sentCount       Int      @default(0) @map("sent_count")
+  deliveredCount  Int      @default(0) @map("delivered_count")
+  failedCount     Int      @default(0) @map("failed_count")
+  
+  // Timestamps
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  startedAt   DateTime?    @map("started_at")
+  completedAt DateTime?    @map("completed_at")
+  
+  // Relacionamentos
+  messages    Message[]
+  logs        CampaignLog[]
+  
+  @@index([licenseId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("campaigns")
+}
+
+model Contact {
+  id          String      @id @default(uuid())
+  licenseId   String      @map("license_id")
+  license     License     @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  
+  // Tipo de Contato
+  type        ContactType @default(INDIVIDUAL)
+  
+  // Dados Pessoais (PF)
+  cpf         String?
+  nome        String?
+  nomeMae     String?     @map("nome_mae")
+  rg          String?
+  genero      String?
+  dataNascimento DateTime? @map("data_nascimento")
+  
+  // Dados Empresariais (PJ)
+  cnpj        String?
+  razaoSocial String?     @map("razao_social")
+  nomeFantasia String?    @map("nome_fantasia")
+  cnae        String?
+  
+  // Contato
+  telefone    String
+  email       String?
+  emailDominio String?    @map("email_dominio")
+  
+  // Endereço
+  cep         String?
+  logradouro  String?
+  numero      String?
+  complemento String?
+  bairro      String?
+  cidade      String?
+  uf          String?
+  
+  // DDD Extraído
+  ddd         String?
+  
+  // Telefone Normalizado (para envio)
+  telefoneNormalizado String? @map("telefone_normalizado")
+  
+  // Metadados
+  origem      String?     // Planilha, Manual, API
+  tags        String[]
+  
+  // Timestamps
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+  
+  // Relacionamentos
+  messages    Message[]
+  
+  @@unique([licenseId, telefone])
+  @@index([licenseId])
+  @@index([telefone])
+  @@index([uf])
+  @@map("contacts")
+}
+
+model Message {
+  id          String        @id @default(uuid())
+  
+  // Relacionamentos
+  campaignId  String        @map("campaign_id")
+  campaign    Campaign      @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  
+  contactId   String        @map("contact_id")
+  contact     Contact       @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  whatsappSessionId String? @map("whatsapp_session_id")
+  whatsappSession   WhatsappSession? @relation(fields: [whatsappSessionId], references: [id])
+  
+  // Conteúdo
+  content     String
+  variables   Json?         // Valores usados na personalização
+  
+  // Status
+  status      MessageStatus @default(PENDING)
+  
+  // IDs externos (WhatsApp)
+  whatsappMessageId String? @map("whatsapp_message_id")
+  
+  // Timestamps
+  createdAt   DateTime      @default(now()) @map("created_at")
+  sentAt      DateTime?     @map("sent_at")
+  deliveredAt DateTime?     @map("delivered_at")
+  readAt      DateTime?     @map("read_at")
+  failedAt    DateTime?     @map("failed_at")
+  
+  // Erro
+  errorCode   String?       @map("error_code")
+  errorMessage String?      @map("error_message")
+  
+  @@index([campaignId])
+  @@index([contactId])
+  @@index([status])
+  @@map("messages")
+}
+
+model CampaignLog {
+  id          String    @id @default(uuid())
+  
+  campaignId  String    @map("campaign_id")
+  campaign    Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  
+  // Log
+  timestamp   DateTime  @default(now())
+  level       String    // INFO, WARN, ERROR
+  message     String
+  
+  // Detalhes
+  contactId   String?   @map("contact_id")
+  status      LogStatus?
+  errorCode   String?   @map("error_code")
+  errorDetails Json?    @map("error_details")
+  
+  // Sessão utilizada
+  whatsappSessionId String? @map("whatsapp_session_id")
+  
+  @@index([campaignId])
+  @@index([timestamp])
+  @@map("campaign_logs")
+}
+
+model AuditLog {
+  id          String    @id @default(uuid())
+  
+  licenseId   String    @map("license_id")
+  license     License   @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  
+  userId      String?   @map("user_id")
+  user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  // Ação
+  action      String    // CREATE, UPDATE, DELETE, LOGIN, LOGOUT, etc
+  entity      String    // User, Campaign, Contact, etc
+  entityId    String?   @map("entity_id")
+  
+  // Dados
+  oldData     Json?     @map("old_data")
+  newData     Json?     @map("new_data")
+  
+  // Metadados
+  ipAddress   String?   @map("ip_address")
+  userAgent   String?   @map("user_agent")
+  
+  timestamp   DateTime  @default(now())
+  
+  @@index([licenseId])
+  @@index([userId])
+  @@index([timestamp])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id          String              @id @default(uuid())
+  
+  licenseId   String              @map("license_id")
+  license     License             @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  
+  userId      String?             @map("user_id")
+  user        User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Conteúdo
+  title       String
+  message     String
+  channel     NotificationChannel
+  
+  // Destino
+  destination String              // E-mail ou Telefone
+  
+  // Status
+  sent        Boolean             @default(false)
+  sentAt      DateTime?           @map("sent_at")
+  error       String?
+  
+  // Template
+  templateId  String?             @map("template_id")
+  
+  createdAt   DateTime            @default(now()) @map("created_at")
+  
+  @@index([licenseId])
+  @@index([userId])
+  @@index([sent])
+  @@map("notifications")
+}
+
+model SystemConfig {
+  id    String @id @default(uuid())
+  key   String @unique
+  value Json
+  
+  description String?
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  updatedBy   String?  @map("updated_by")
+  
+  @@map("system_configs")
+}
